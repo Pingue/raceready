@@ -369,3 +369,65 @@ class TestTasksJsonSync:
         status = cur.fetchone()[0]
         con.close()
         assert status == 0
+
+    def test_bootstrap_with_missing_file_exports_from_db(self, patch_db):
+        _seed_action("Check Audio")
+        con = raceready.get_db_connection()
+        raceready.bootstrap_tasks(con)
+        con.close()
+
+        with open(raceready.tasks_json_path) as f:
+            data = json.load(f)
+        texts = [a["text"] for c in data["checklists"] for a in c["actions"]]
+        assert "Check Audio" in texts
+
+    def test_bootstrap_with_missing_file_and_empty_db_writes_empty_structure(self, patch_db):
+        con = raceready.get_db_connection()
+        con.execute("DELETE FROM checklists")  # get_db_connection seeds a 'Default' entry otherwise
+        con.commit()
+        raceready.bootstrap_tasks(con)
+        con.close()
+
+        with open(raceready.tasks_json_path) as f:
+            data = json.load(f)
+        assert data == {"checklists": []}
+
+    @pytest.mark.parametrize("contents", ["", "{}"])
+    def test_bootstrap_with_empty_file_and_data_in_db_exports_from_db(self, patch_db, contents):
+        _seed_action("Check Audio")
+        with open(raceready.tasks_json_path, "w") as f:
+            f.write(contents)
+
+        con = raceready.get_db_connection()
+        raceready.bootstrap_tasks(con)
+        con.close()
+
+        with open(raceready.tasks_json_path) as f:
+            data = json.load(f)
+        texts = [a["text"] for c in data["checklists"] for a in c["actions"]]
+        assert "Check Audio" in texts
+
+    @pytest.mark.parametrize("contents", ["", "{}"])
+    def test_bootstrap_with_empty_file_and_empty_db_writes_empty_structure(self, patch_db, contents):
+        with open(raceready.tasks_json_path, "w") as f:
+            f.write(contents)
+
+        con = raceready.get_db_connection()
+        con.execute("DELETE FROM checklists")  # get_db_connection seeds a 'Default' entry otherwise
+        con.commit()
+        raceready.bootstrap_tasks(con)
+        con.close()
+
+        with open(raceready.tasks_json_path) as f:
+            data = json.load(f)
+        assert data == {"checklists": []}
+
+    def test_bootstrap_with_real_content_loads_it(self, patch_db):
+        with open(raceready.tasks_json_path, "w") as f:
+            json.dump({"checklists": [{"name": "Pre-show", "actions": [{"text": "Check Audio", "notes": ""}]}]}, f)
+
+        con = raceready.get_db_connection()
+        raceready.bootstrap_tasks(con)
+        names = [row[0] for row in con.execute("SELECT name FROM checklists")]
+        con.close()
+        assert names == ["Pre-show"]

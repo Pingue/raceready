@@ -97,6 +97,43 @@ def load_tasks_from_json(con):
                 )
         con.commit()
 
+def tasks_json_is_empty():
+    """True if tasks.json is 0 bytes, or valid JSON but just `{}` - i.e. it
+    carries no real task definitions yet."""
+    with open(tasks_json_path) as f:
+        content = f.read().strip()
+    if not content:
+        return True
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        return False
+    return data == {}
+
+def bootstrap_tasks(con):
+    """Load task definitions at startup.
+
+    tasks.json is the source of truth when it has real content. If it's
+    missing, or present but empty (0 bytes or `{}` - e.g. a bind-mount that
+    hasn't been filled in yet), fall back to whatever's already in the DB:
+    export that to tasks.json if there is any, or otherwise write out an
+    empty-but-valid structure so the file is well-formed.
+    """
+    if os.path.exists(tasks_json_path) and not tasks_json_is_empty():
+        load_tasks_from_json(con)
+        return
+
+    cur = con.cursor()
+    cur.execute('SELECT COUNT(*) FROM checklists')
+    if cur.fetchone()[0] > 0:
+        export_tasks_to_json(con)
+    else:
+        with tasks_lock:
+            tmp_path = tasks_json_path + '.tmp'
+            with open(tmp_path, 'w') as f:
+                json.dump({'checklists': []}, f, indent=2)
+            os.replace(tmp_path, tasks_json_path)
+
 def get_db_connection():
     ensure_db_file_exists(db_path)
     con = sqlite3.connect(db_path)
@@ -899,12 +936,7 @@ if __name__ == "__main__":
     # requests. Not needed when running under a WSGI server (gunicorn etc.)
     # because get_db_connection() initialises the schema on the first request.
     startup_con = get_db_connection()
-    if os.path.exists(tasks_json_path):
-        # tasks.json is the source of truth: rebuild task definitions from it.
-        load_tasks_from_json(startup_con)
-    else:
-        # First run with this feature: seed tasks.json from whatever's already in the DB.
-        export_tasks_to_json(startup_con)
+    bootstrap_tasks(startup_con)
     startup_con.close()
     port = int(os.environ.get('PORT', 5000))
     print("app running")
