@@ -6,6 +6,7 @@ import base64
 import uuid
 import os
 import sqlite3
+import json
 
 app = Flask(__name__)
 
@@ -14,6 +15,8 @@ def _default_db_path() -> str:
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'db.sqlite3')
 
 db_path = os.environ.get('DB_PATH', _default_db_path())
+tasks_json_path = os.environ.get('TASKS_JSON_PATH', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tasks.json'))
+tasks_lock = Lock()
 socketio = SocketIO(app, cors_allowed_origins="*", logger=True, engineio_logger=True)
 log = structlog.get_logger()
 current_checklist_id = None  # Will be set on first access
@@ -52,6 +55,47 @@ def cursortodict(cursor):
     data = [dict(zip(column_names, row))  
             for row in cursor.fetchall()]
     return data
+
+def export_tasks_to_json(con):
+    """Write the current checklists/actions definitions (text, notes, order) to tasks.json.
+
+    Status (on/off) and the current checklist selection are deliberately left out:
+    they're runtime state, not something we want committed to git.
+    """
+    with tasks_lock:
+        cur = con.cursor()
+        cur.execute('SELECT id, name FROM checklists ORDER BY order_pos, id')
+        checklists = cur.fetchall()
+        data = {'checklists': []}
+        for checklist_id, name in checklists:
+            cur.execute('SELECT text, notes FROM actions WHERE checklist_id = ? ORDER BY "order"', (checklist_id,))
+            actions = [{'text': text, 'notes': notes or ''} for text, notes in cur.fetchall()]
+            data['checklists'].append({'name': name, 'actions': actions})
+
+        tmp_path = tasks_json_path + '.tmp'
+        with open(tmp_path, 'w') as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp_path, tasks_json_path)
+
+def load_tasks_from_json(con):
+    """Rebuild the checklists/actions tables from tasks.json. Status always resets to 0."""
+    with tasks_lock:
+        with open(tasks_json_path) as f:
+            data = json.load(f)
+
+        cur = con.cursor()
+        cur.execute('DELETE FROM actions')
+        cur.execute('DELETE FROM checklists')
+
+        for checklist_order, checklist in enumerate(data.get('checklists', []), start=1):
+            cur.execute('INSERT INTO checklists (name, order_pos) VALUES (?, ?)', (checklist['name'], checklist_order))
+            checklist_id = cur.lastrowid
+            for action_order, action in enumerate(checklist.get('actions', []), start=1):
+                cur.execute(
+                    'INSERT INTO actions (text, "order", status, checklist_id, notes) VALUES (?, ?, 0, ?, ?)',
+                    (action['text'], action_order, checklist_id, action.get('notes', ''))
+                )
+        con.commit()
 
 def get_db_connection():
     ensure_db_file_exists(db_path)
@@ -285,6 +329,7 @@ def handle_save(data):
     
     cur.execute(query, params)
     con.commit()
+    export_tasks_to_json(con)
     cur.execute('SELECT * FROM actions WHERE id = ?', (data['id'],))
     data = cursortodict(cur)[0]
     update_all_clients(data=data)
@@ -307,6 +352,7 @@ def handle_up(data):
     cur.execute('UPDATE actions SET `order` = ? WHERE id = ?', (order, prev_id))
     cur.execute('UPDATE actions SET `order` = ? WHERE id = ?', (prev_order, data['id']))
     con.commit()
+    export_tasks_to_json(con)
     update_all_clients()
 
 @socketio.on('down')
@@ -328,6 +374,7 @@ def handle_down(data):
     cur.execute('UPDATE actions SET `order` = ? WHERE id = ?', (order, next_id))
     cur.execute('UPDATE actions SET `order` = ? WHERE id = ?', (next_order, data['id']))
     con.commit()
+    export_tasks_to_json(con)
     update_all_clients()
 
 @socketio.on('add')
@@ -345,9 +392,10 @@ def handle_add(data):
     max_order = cur.execute('SELECT MAX(`order`) FROM actions').fetchone()[0]
     if max_order is None:
         max_order = 0
-    cur.execute('INSERT INTO actions (id, text, `order`, status, checklist_id, notes) VALUES (?, ?, ?, 0, ?, ?)', 
+    cur.execute('INSERT INTO actions (id, text, `order`, status, checklist_id, notes) VALUES (?, ?, ?, 0, ?, ?)',
                 (max_id + 1, data['text'], max_order + 1, get_current_checklist_id(), ''))
     con.commit()
+    export_tasks_to_json(con)
     cur.execute('SELECT * FROM actions WHERE `order` = ?', (max_order + 1,))
     data = cursortodict(cur)[0]
     update_all_clients(data=data)
@@ -417,6 +465,7 @@ def handle_delete(data):
         cur = con.cursor()
         cur.execute('DELETE FROM actions WHERE id = ?', (data['id'],))
         con.commit()
+        export_tasks_to_json(con)
     finally:
         con.close()
     emit('deleted', {'id': data['id']}, broadcast=True)
@@ -477,6 +526,7 @@ def create_checklist():
     cur.execute('INSERT INTO checklists (name, order_pos) VALUES (?, ?)', (name, new_order))
     con.commit()
     checklist_id = cur.lastrowid
+    export_tasks_to_json(con)
     con.close()
     return jsonify({'success': True, 'id': checklist_id, 'name': name, 'order_pos': new_order}), 201
 
@@ -491,6 +541,7 @@ def rename_checklist():
     cur = con.cursor()
     cur.execute('UPDATE checklists SET name = ? WHERE id = ?', (name, checklist_id))
     con.commit()
+    export_tasks_to_json(con)
     con.close()
     return jsonify({'success': True})
 
@@ -506,6 +557,7 @@ def delete_checklist():
     cur.execute('DELETE FROM actions WHERE checklist_id = ?', (checklist_id,))
     cur.execute('DELETE FROM checklists WHERE id = ?', (checklist_id,))
     con.commit()
+    export_tasks_to_json(con)
     con.close()
     return jsonify({'success': True})
 
@@ -789,7 +841,8 @@ def handle_move_checklist_up(data):
             cur.execute('UPDATE checklists SET order_pos = ? WHERE id = ?', (prev_order, checklist_id))
             cur.execute('UPDATE checklists SET order_pos = ? WHERE id = ?', (current_order, prev_id))
             con.commit()
-        
+            export_tasks_to_json(con)
+
         con.close()
         emit('checklist_moved', {'success': True})
         # Refresh checklists for all clients
@@ -831,7 +884,8 @@ def handle_move_checklist_down(data):
             cur.execute('UPDATE checklists SET order_pos = ? WHERE id = ?', (next_order, checklist_id))
             cur.execute('UPDATE checklists SET order_pos = ? WHERE id = ?', (current_order, next_id))
             con.commit()
-        
+            export_tasks_to_json(con)
+
         con.close()
         emit('checklist_moved', {'success': True})
         # Refresh checklists for all clients
@@ -845,6 +899,12 @@ if __name__ == "__main__":
     # requests. Not needed when running under a WSGI server (gunicorn etc.)
     # because get_db_connection() initialises the schema on the first request.
     startup_con = get_db_connection()
+    if os.path.exists(tasks_json_path):
+        # tasks.json is the source of truth: rebuild task definitions from it.
+        load_tasks_from_json(startup_con)
+    else:
+        # First run with this feature: seed tasks.json from whatever's already in the DB.
+        export_tasks_to_json(startup_con)
     startup_con.close()
     port = int(os.environ.get('PORT', 5000))
     print("app running")

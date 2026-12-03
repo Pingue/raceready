@@ -164,3 +164,8 @@ cython_debug/
 
 data/db.sqlite3
 .DS_Store
+
+# Task list data: user-specific content, not app code. Keep this versioned
+# in your deployment/config repo instead and bind-mount it into the container.
+tasks.json
+tasks.json.tmp
