@@ -1,0 +1,27 @@
+{
+  "checklists": [
+    {
+      "name": "Pre-Race",
+      "actions": [
+        { "text": "Cars staged in pit lane", "notes": "" },
+        { "text": "Drivers briefed", "notes": "" },
+        { "text": "Broadcast graphics loaded", "notes": "Confirm sponsor logos are current" },
+        { "text": "Stream online", "notes": "" }
+      ]
+    },
+    {
+      "name": "Race Start",
+      "actions": [
+        { "text": "Lights out confirmed", "notes": "" },
+        { "text": "Commentary live", "notes": "" }
+      ]
+    },
+    {
+      "name": "Post-Race",
+      "actions": [
+        { "text": "Results verified", "notes": "" },
+        { "text": "VOD uploaded", "notes": "" }
+      ]
+    }
+  ]
+}

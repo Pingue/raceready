@@ -77,11 +77,26 @@ docker run -p 5000:5000 -v ./data:/app/data ghcr.io/pingue/raceready:latest
 
 ### Environment Variables
 - `DB_PATH`: Path to SQLite database file (default: `./data/db.sqlite3` relative to the script)
+- `TASKS_JSON_PATH`: Path to the task definitions file (default: `tasks.json` next to `raceready.py`)
 
 ### Database Setup
 The application automatically creates the necessary database tables on first run:
 - `checklists`: Stores checklist metadata
 - `actions`: Stores individual checklist items with status
+
+### Task List (`tasks.json`)
+Checklist/item *definitions* (names, text, notes, order) are kept in `tasks.json`, separate from the SQLite database, which only holds runtime state (on/off status). On every startup the app rebuilds its checklists/actions from `tasks.json`, resetting all statuses to off; any add/edit/delete/reorder made through the admin UI writes straight back to the same file.
+
+`tasks.json` is gitignored here on purpose — it's your event's actual task list (user data), not application code. Keep it versioned in whatever repo holds your deployment config instead, and bind-mount it into the container, e.g.:
+```yaml
+volumes:
+  - ./tasks.json:/app/tasks.json
+```
+`tasks.example.json` is checked into this repo as a reference. Copy it to get started:
+```bash
+cp tasks.example.json tasks.json
+```
+If `tasks.json` doesn't exist on startup, the app bootstraps one from whatever is currently in the database (useful when upgrading an existing install).
 
 ## Usage
 
@@ -138,6 +153,7 @@ The application automatically creates the necessary database tables on first run
 raceready/
 ├── raceready.py           # Main application server
 ├── requirements.txt       # Python dependencies
+├── tasks.example.json    # Sample task list (copy to tasks.json to use)
 ├── templates/            # HTML templates
 │   ├── index.html        # Main dashboard
 │   └── admin.html        # Admin interface

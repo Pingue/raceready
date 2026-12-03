@@ -6,6 +6,7 @@ test_client() for WebSocket events. Each test gets a fresh temporary SQLite
 database via the `patch_db` fixture so tests are fully isolated.
 """
 
+import json
 import pytest
 import sqlite3
 import raceready
@@ -17,9 +18,11 @@ import raceready
 
 @pytest.fixture(autouse=True)
 def patch_db(tmp_path, monkeypatch):
-    """Redirect all DB operations to a fresh temp DB for every test."""
+    """Redirect all DB and tasks.json operations to fresh temp files for every test."""
     db_file = str(tmp_path / "test.sqlite3")
+    tasks_file = str(tmp_path / "tasks.json")
     monkeypatch.setattr(raceready, "db_path", db_file)
+    monkeypatch.setattr(raceready, "tasks_json_path", tasks_file)
     monkeypatch.setattr(raceready, "current_checklist_id", None)
     # Initialise schema in the temp DB
     con = raceready.get_db_connection()
@@ -306,3 +309,63 @@ class TestWebSocketEvents:
         ws.emit("previous_checklist")
         ws.get_received()
         assert raceready.current_checklist_id != second_id
+
+
+# ---------------------------------------------------------------------------
+# tasks.json sync
+# ---------------------------------------------------------------------------
+
+class TestTasksJsonSync:
+    def test_add_writes_to_tasks_json(self, ws):
+        ws.emit("add", {"text": "Check Stream"})
+        ws.get_received()
+
+        with open(raceready.tasks_json_path) as f:
+            data = json.load(f)
+        texts = [a["text"] for c in data["checklists"] for a in c["actions"]]
+        assert "Check Stream" in texts
+
+    def test_status_never_written_to_tasks_json(self, ws):
+        action_id = _seed_action("Check Audio", status=0)
+        ws.emit("save", {"id": action_id, "text": "Check Audio"})  # force a write
+        ws.get_received()
+        ws.emit("toggle_state", {"id": action_id})
+        ws.get_received()
+
+        with open(raceready.tasks_json_path) as f:
+            raw = f.read()
+        assert "status" not in raw
+
+    def test_delete_removes_item_from_tasks_json(self, ws):
+        action_id = _seed_action("Check Graphics")
+        ws.emit("save", {"id": action_id, "text": "Check Graphics"})
+        ws.get_received()
+        ws.emit("delete", {"id": action_id})
+        ws.get_received()
+
+        with open(raceready.tasks_json_path) as f:
+            data = json.load(f)
+        texts = [a["text"] for c in data["checklists"] for a in c["actions"]]
+        assert "Check Graphics" not in texts
+
+    def test_create_checklist_writes_to_tasks_json(self, http):
+        http.post("/create_checklist", json={"name": "Pre-show"})
+
+        with open(raceready.tasks_json_path) as f:
+            data = json.load(f)
+        names = [c["name"] for c in data["checklists"]]
+        assert "Pre-show" in names
+
+    def test_load_tasks_from_json_resets_status(self, ws):
+        action_id = _seed_action("Check Audio", status=0)
+        ws.emit("add", {"text": "trigger export"})  # make tasks.json match the DB
+        ws.get_received()
+        ws.emit("toggle_state", {"id": action_id})  # DB status flips, tasks.json untouched
+        ws.get_received()
+
+        con = raceready.get_db_connection()
+        raceready.load_tasks_from_json(con)
+        cur = con.execute("SELECT status FROM actions WHERE text='Check Audio'")
+        status = cur.fetchone()[0]
+        con.close()
+        assert status == 0
