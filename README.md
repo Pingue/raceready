@@ -96,7 +96,7 @@ volumes:
 ```bash
 cp tasks.example.json tasks.json
 ```
-If `tasks.json` doesn't exist on startup, the app bootstraps one from whatever is currently in the database (useful when upgrading an existing install).
+If `tasks.json` doesn't exist on startup, the app bootstraps one from whatever is currently in the database (useful when upgrading an existing install). The same happens if the file exists but is empty (0 bytes) or just `{}` — e.g. a bind-mount that hasn't been filled in yet — so an unpopulated mount can't wipe out existing checklists; if the database itself has nothing in it either, an empty-but-valid `{"checklists": []}` is written instead.
 
 ## Usage
 
