@@ -152,6 +152,7 @@ If `tasks.json` doesn't exist on startup, the app bootstraps one from whatever i
 ```
 raceready/
 ├── raceready.py           # Main application server
+├── wsgi.py                # Gunicorn entrypoint (production)
 ├── requirements.txt       # Python dependencies
 ├── tasks.example.json    # Sample task list (copy to tasks.json to use)
 ├── templates/            # HTML templates
@@ -192,6 +193,7 @@ docker run -p 5000:5000 -v ./data:/app/data raceready
 - Configure appropriate database permissions
 - Set up SSL/TLS for secure connections
 - Consider using a more robust database for high-scale deployments
+- The Docker image runs the app under Gunicorn (`wsgi:app`), not the Werkzeug dev server that `python raceready.py` uses — that's what makes it safe to run in production. Only one worker is used (`-w 1`), since Gunicorn can't load-balance Socket.IO's sticky sessions and this app keeps checklist state in process memory; scale out, if you need to, by running several single-worker instances behind a load balancer rather than raising `-w`.
 
 ## Contributing
 
